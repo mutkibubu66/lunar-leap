@@ -117,7 +117,7 @@ function burst(x, y, n, color) {
 
 function spawnRock() {
   const w = 46 + Math.random() * 70;
-  const h = 60 + Math.random() * 90;
+  const h = 60 + Math.random() * 70;
   obstacles.push({ x: W + 60, w, h, passed: false });
 }
 function spawnStar() {
@@ -160,10 +160,11 @@ function update(dt) {
     starTimer -= dt;
     if (starTimer <= 0) { spawnStar(); starTimer = 1.1 + Math.random() * 1.1; }
 
-    // autopilot: jump when a rock is close and we are on the ground
+    // autopilot: jump when a rock is close and we are on the ground.
+    // Time the jump so we are near the apex while crossing the rock.
     if (AUTO && !player.jumping) {
-      const next = obstacles.find(o => o.x + o.w > playerX() - 40 && o.x < playerX() + 340);
-      if (next && next.x - playerX() < 300) jump();
+      const next = obstacles.find(o => o.x + o.w > playerX() - 40);
+      if (next && next.x - playerX() < speed * 0.38) jump();
     }
 
     // move world
@@ -189,6 +190,8 @@ function update(dt) {
     }
   }
   if (state === 'over') overTimer += dt;
+  // autopilot: restart a little after game over, so the video keeps playing
+  if (AUTO && state === 'over' && overTimer > 1.2) reset();
 
   // particles always drift
   for (const p of particles) {
@@ -339,9 +342,6 @@ function drawHUD() {
   ctx.fillStyle = '#b9a8ff';
   ctx.font = '600 34px system-ui, sans-serif';
   ctx.fillText('SPEED ×' + (speed / 520).toFixed(1), 56, 190);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '700 44px system-ui, sans-serif';
-  ctx.fillText('LUNAR LEAP', 700, 190);
 }
 
 function drawCenter(text, sub, color) {
@@ -354,7 +354,7 @@ function drawCenter(text, sub, color) {
   ctx.fillText(text, W / 2, 760);
   if (sub) {
     ctx.fillStyle = '#cfc4ff';
-    ctx.font = '500 44px system-ui, sans-serif';
+    ctx.font = '500 38px system-ui, sans-serif';
     ctx.fillText(sub, W / 2, 880);
   }
   ctx.textAlign = 'left';
@@ -377,7 +377,7 @@ function draw(t) {
   if (state === 'ready') {
     drawCenter('LUNAR LEAP', 'Tap or press SPACE to run · jump the rocks, grab the stars');
   } else if (state === 'over') {
-    drawCenter('GAME OVER', 'Score ' + score + '  ·  Stars ' + starCount + '  ·  Best ' + best + ' — tap to leap again');
+    drawCenter('GAME OVER', 'Score ' + score + '  ·  Best ' + best + '  —  tap to leap again');
   }
 }
 
