@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Lunar Leap — one prompt, one game</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #070312; overflow: hidden; }
+  #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: pointer; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: 14px; text-align: center;
+    color: #cfc4ff; font: 16px/1.4 system-ui, sans-serif; opacity: .8;
+    pointer-events: none; text-shadow: 0 1px 6px #000;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint">SPACE / CLICK / TAP to jump &nbsp;·&nbsp; R to restart</div>
+<script>
+'use strict';
+/*
+ * LUNAR LEAP — a tiny browser game built by an AI agent from ONE prompt:
+ * "Build a tiny browser game called Lunar Leap: a little astronaut auto-runs
+ *  across the moon, press Space or tap to jump over craters and rocks, collect
+ *  floating stars for points, three lives, the run gets faster as the score
+ *  grows, game-over screen with restart — all in one HTML file with a canvas,
+ *  a dark starry sky and a big glowing moon."
+ */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const AUTO = new URLSearchParams(location.search).has('auto'); // autopilot for the video
+const W = 1080, H = 1920;          // portrait playfield, scaled to the window
+const GROUND_Y = 1520;             // top of the moon ground
+const GRAVITY = 4200;              // px / s^2
+const JUMP_V = -1450;              // px / s
+const PLAYER_X = 240;
+
+let scale = 1, offsetX = 0, offsetY = 0;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(innerWidth * dpr);
+  canvas.height = Math.floor(innerHeight * dpr);
+  scale = Math.min(canvas.width / W, canvas.height / H);
+  offsetX = (canvas.width - W * scale) / 2;
+  offsetY = (canvas.height - H * scale) / 2;
+}
+addEventListener('resize', resize);
+resize();
+
+// --- stars in the sky (fixed, twinkling) ---
+const stars = [];
+for (let i = 0; i < 160; i++) {
+  stars.push({
+    x: Math.random() * W, y: Math.random() * (GROUND_Y - 220),
+    r: 1 + Math.random() * 2.6, phase: Math.random() * Math.PI * 2,
+    speed: 0.6 + Math.random() * 1.8
+  });
+}
+// --- distant moon hills ---
+const hills = [];
+for (let x = -100; x < W + 200; x += 90) {
+  hills.push({ x, h: 60 + Math.random() * 130, w: 120 + Math.random() * 160 });
+}
+
+const player = {
+  y: GROUND_Y, vy: 0, jumping: false,
+  runPhase: 0, blink: 0
+};
+
+let obstacles = [];   // rocks on the ground
+let pickups = [];     // floating stars
+let particles = [];   // landing / pickup sparkles
+let score = 0, starCount = 0, lives = 3;
+let speed = 520;      // world scroll, px / s — grows with score
+let distance = 0;
+let state = 'ready';  // ready | playing | over
+let spawnTimer = 0, starTimer = 0, overTimer = 0;
+let best = 0;
+
+function reset() {
+  obstacles = []; pickups = []; particles = [];
+  score = 0; starCount = 0; lives = 3;
+  speed = 520; distance = 0;
+  player.y = GROUND_Y; player.vy = 0; player.jumping = false;
+  spawnTimer = 0.9; starTimer = 1.4; overTimer = 0;
+  state = 'playing';
+}
+
+function jump() {
+  if (state === 'ready') { reset(); return; }
+  if (state === 'over') { if (overTimer > 0.8) reset(); return; }
+  if (!player.jumping) {
+    player.vy = JUMP_V;
+    player.jumping = true;
+    burst(playerX(), player.y + 46, 8, '#ffffff');
+  }
+}
+addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); jump(); }
+  if (e.code === 'KeyR') reset();
+});
+canvas.addEventListener('pointerdown', jump);
+
+function playerX() { return PLAYER_X; }
+
+function burst(x, y, n, color) {
+  for (let i = 0; i < n; i++) {
+    particles.push({
+      x, y, vx: (Math.random() - 0.5) * 360, vy: -Math.random() * 320 - 40,
+      life: 0.5 + Math.random() * 0.4, color, r: 2 + Math.random() * 4
+    });
+  }
+}
+
+function spawnRock() {
+  const w = 46 + Math.random() * 70;
+  const h = 60 + Math.random() * 90;
+  obstacles.push({ x: W + 60, w, h, passed: false });
+}
+function spawnStar() {
+  const y = GROUND_Y - 190 - Math.random() * 260;
+  pickups.push({ x: W + 60, y, taken: false, phase: Math.random() * 6 });
+}
+
+function hitRock() {
+  lives -= 1;
+  burst(playerX(), player.y, 26, '#ff5d73');
+  if (lives <= 0) {
+    state = 'over';
+    overTimer = 0;
+    best = Math.max(best, score);
+  } else {
+    // brief mercy: clear the rock that hit us so it cannot hit twice
+    obstacles = obstacles.filter(o => o.x + o.w < playerX() - 70 || o.x > playerX() + 70);
+  }
+}
+
+function update(dt) {
+  if (state === 'playing') {
+    speed = 520 + Math.min(score, 1200) * 0.55; // faster as the score grows
+    distance += speed * dt;
+    score = Math.floor(distance / 10);
+
+    // player physics
+    player.vy += GRAVITY * dt;
+    player.y += player.vy * dt;
+    if (player.y >= GROUND_Y) {
+      if (player.jumping) burst(playerX(), GROUND_Y + 46, 5, '#b9a8ff');
+      player.y = GROUND_Y; player.vy = 0; player.jumping = false;
+    }
+    player.runPhase += dt * (player.jumping ? 4 : 11);
+    player.blink += dt;
+
+    // spawn
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) { spawnRock(); spawnTimer = 0.85 + Math.random() * 0.75; }
+    starTimer -= dt;
+    if (starTimer <= 0) { spawnStar(); starTimer = 1.1 + Math.random() * 1.1; }
+
+    // autopilot: jump when a rock is close and we are on the ground
+    if (AUTO && !player.jumping) {
+      const next = obstacles.find(o => o.x + o.w > playerX() - 40 && o.x < playerX() + 340);
+      if (next && next.x - playerX() < 300) jump();
+    }
+
+    // move world
+    for (const o of obstacles) o.x -= speed * dt;
+    for (const s of pickups) { s.x -= speed * dt; s.phase += dt * 5; }
+    obstacles = obstacles.filter(o => o.x + o.w > -80);
+    pickups = pickups.filter(s => s.x > -60 && !s.taken);
+
+    // collisions: rocks
+    for (const o of obstacles) {
+      const px = playerX(), py = player.y;
+      const overlapX = px + 34 > o.x + 8 && px - 34 < o.x + o.w - 8;
+      const overlapY = py + 46 > GROUND_Y - o.h + 10;
+      if (overlapX && overlapY && !o.passed) { o.passed = true; hitRock(); }
+    }
+    // collisions: stars
+    for (const s of pickups) {
+      const dx = playerX() - s.x, dy = (player.y - 10) - s.y;
+      if (dx * dx + dy * dy < 62 * 62) {
+        s.taken = true; starCount += 1; score += 10; distance += 100;
+        burst(s.x, s.y, 12, '#ffd94d');
+      }
+    }
+  }
+  if (state === 'over') overTimer += dt;
+
+  // particles always drift
+  for (const p of particles) {
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 900 * dt; p.life -= dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+}
+
+// --- drawing ---
+function drawSky(t) {
+  const g = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  g.addColorStop(0, '#070312');
+  g.addColorStop(0.55, '#150a33');
+  g.addColorStop(1, '#2a1650');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, GROUND_Y + 2);
+
+  // big glowing moon
+  const mx = 800, my = 330, mr = 190;
+  const glow = ctx.createRadialGradient(mx, my, mr * 0.4, mx, my, mr * 2.1);
+  glow.addColorStop(0, 'rgba(255, 244, 200, 0.55)');
+  glow.addColorStop(0.5, 'rgba(255, 244, 200, 0.12)');
+  glow.addColorStop(1, 'rgba(255, 244, 200, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(mx - mr * 2.2, my - mr * 2.2, mr * 4.4, mr * 4.4);
+  ctx.fillStyle = '#fff3c4';
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(214, 196, 140, 0.55)';
+  for (const [cx, cy, cr] of [[740, 280, 26], [850, 380, 34], [790, 420, 18], [880, 270, 14]]) {
+    ctx.beginPath(); ctx.arc(cx, cy, cr, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // twinkling stars
+  for (const s of stars) {
+    const a = 0.35 + 0.65 * Math.abs(Math.sin(t * s.speed + s.phase));
+    ctx.fillStyle = `rgba(255,255,255,${a.toFixed(2)})`;
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // distant hills
+  ctx.fillStyle = '#241640';
+  ctx.beginPath();
+  ctx.moveTo(-20, GROUND_Y);
+  for (const h of hills) {
+    ctx.quadraticCurveTo(h.x + h.w / 2, GROUND_Y - h.h, h.x + h.w, GROUND_Y);
+  }
+  ctx.lineTo(W + 20, GROUND_Y);
+  ctx.closePath(); ctx.fill();
+}
+
+function drawGround() {
+  ctx.fillStyle = '#3d3357';
+  ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+  ctx.fillStyle = '#574a7d';
+  ctx.fillRect(0, GROUND_Y, W, 10);
+  // ground speckles
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  for (let i = 0; i < 26; i++) {
+    const x = (i * 173 + 40) % W;
+    ctx.beginPath(); ctx.arc(x, GROUND_Y + 60 + ((i * 97) % 260), 5 + (i % 4), 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawAstronaut(t) {
+  const x = playerX(), y = player.y;
+  const bob = player.jumping ? 0 : Math.sin(player.runPhase) * 4;
+  const legSwing = player.jumping ? 0.5 : Math.sin(player.runPhase) * 0.55;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  // legs
+  ctx.fillStyle = '#e8e6f2';
+  ctx.save(); ctx.translate(-14, 26); ctx.rotate(legSwing); ctx.fillRect(-7, 0, 14, 22); ctx.restore();
+  ctx.save(); ctx.translate(14, 26); ctx.rotate(-legSwing); ctx.fillRect(-7, 0, 14, 22); ctx.restore();
+  // body (white suit)
+  ctx.fillStyle = '#f4f2fa';
+  ctx.beginPath(); ctx.roundRect(-26, -14, 52, 44, 14); ctx.fill();
+  // chest light
+  ctx.fillStyle = '#37e0a0';
+  ctx.beginPath(); ctx.arc(8, 6, 6, 0, Math.PI * 2); ctx.fill();
+  // backpack
+  ctx.fillStyle = '#cfcbe4';
+  ctx.beginPath(); ctx.roundRect(-40, -10, 14, 34, 6); ctx.fill();
+  // helmet
+  ctx.fillStyle = '#f4f2fa';
+  ctx.beginPath(); ctx.arc(0, -30, 26, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1b2a4a';
+  ctx.beginPath(); ctx.arc(6, -30, 17, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = 'rgba(160, 220, 255, 0.8)';
+  ctx.beginPath(); ctx.arc(11, -36, 6, 0, Math.PI * 2); ctx.fill();
+  // flag on the run
+  ctx.strokeStyle = '#ffd94d'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(-26, -8); ctx.lineTo(-44, -26); ctx.stroke();
+  ctx.fillStyle = '#ff5d73';
+  ctx.beginPath(); ctx.moveTo(-44, -26); ctx.lineTo(-24, -20); ctx.lineTo(-44, -14); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawRock(o) {
+  const top = GROUND_Y - o.h;
+  ctx.fillStyle = '#6b5a8f';
+  ctx.beginPath();
+  ctx.moveTo(o.x + 4, GROUND_Y);
+  ctx.lineTo(o.x + o.w * 0.18, top + o.h * 0.25);
+  ctx.lineTo(o.x + o.w * 0.5, top);
+  ctx.lineTo(o.x + o.w * 0.82, top + o.h * 0.2);
+  ctx.lineTo(o.x + o.w - 4, GROUND_Y);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.moveTo(o.x + o.w * 0.2, top + o.h * 0.28);
+  ctx.lineTo(o.x + o.w * 0.5, top + 4);
+  ctx.lineTo(o.x + o.w * 0.62, top + o.h * 0.3);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ff5d73';
+  ctx.beginPath(); ctx.moveTo(o.x + o.w / 2 - 10, top - 16); ctx.lineTo(o.x + o.w / 2 + 10, top - 16); ctx.lineTo(o.x + o.w / 2, top - 2); ctx.closePath(); ctx.fill();
+}
+
+function drawStarPickup(s) {
+  const r = 26 + Math.sin(s.phase) * 4;
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  ctx.fillStyle = '#ffd94d';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI / 2 + i * Math.PI / 5;
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    ctx[i === 0 ? 'moveTo' : 'lineTo'](Math.cos(ang) * rad, Math.sin(ang) * rad);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawHUD() {
+  ctx.fillStyle = 'rgba(7, 3, 18, 0.55)';
+  ctx.beginPath(); ctx.roundRect(28, 28, 560, 116, 18); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 56px system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SCORE ' + score, 56, 88);
+  ctx.fillStyle = '#ffd94d';
+  ctx.font = '700 44px system-ui, sans-serif';
+  ctx.fillText('★ ' + starCount, 620, 86);
+  // lives
+  ctx.font = '44px system-ui, sans-serif';
+  ctx.fillStyle = '#ff5d73';
+  ctx.fillText('♥'.repeat(lives) + '♡'.repeat(3 - lives), 780, 86);
+  // speed level
+  ctx.fillStyle = '#b9a8ff';
+  ctx.font = '600 34px system-ui, sans-serif';
+  ctx.fillText('SPEED ×' + (speed / 520).toFixed(1), 56, 190);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 44px system-ui, sans-serif';
+  ctx.fillText('LUNAR LEAP', 700, 190);
+}
+
+function drawCenter(text, sub, color) {
+  ctx.fillStyle = 'rgba(7, 3, 18, 0.62)';
+  ctx.fillRect(0, 620, W, 420);
+  ctx.fillStyle = color || '#ffffff';
+  ctx.font = '800 96px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, W / 2, 760);
+  if (sub) {
+    ctx.fillStyle = '#cfc4ff';
+    ctx.font = '500 44px system-ui, sans-serif';
+    ctx.fillText(sub, W / 2, 880);
+  }
+  ctx.textAlign = 'left';
+}
+
+function draw(t) {
+  ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
+  drawSky(t);
+  drawGround();
+  for (const s of pickups) drawStarPickup(s);
+  for (const o of obstacles) drawRock(o);
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(p.life, 0);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  drawAstronaut(t);
+  drawHUD();
+  if (state === 'ready') {
+    drawCenter('LUNAR LEAP', 'Tap or press SPACE to run · jump the rocks, grab the stars');
+  } else if (state === 'over') {
+    drawCenter('GAME OVER', 'Score ' + score + '  ·  Stars ' + starCount + '  ·  Best ' + best + ' — tap to leap again');
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  update(dt);
+  draw(now / 1000);
+  requestAnimationFrame(frame);
+}
+if (AUTO) reset(); // autopilot starts playing at once, for the video
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
